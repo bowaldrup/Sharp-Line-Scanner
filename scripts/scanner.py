@@ -190,6 +190,17 @@ def main():
     state["credits_spent_last_run"] = api.spent
     state["last_run"] = now
     save(STATE_PATH, state)
+
+    # log today's signals and grade finished games (scores cost 2 credits per sport, at most hourly)
+    import signals
+    import tracker
+    try:
+        tracker.run(signals.main()["picks"], api)
+    except OutOfCredits:
+        pass
+    state["credits_remaining"] = api.remaining
+    state["credits_spent_last_run"] = api.spent
+    save(STATE_PATH, state)
     print(f"Credits spent this run: {api.spent:g}; remaining: {api.remaining}")
 
 

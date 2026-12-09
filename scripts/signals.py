@@ -19,6 +19,8 @@ import time
 from collections import defaultdict
 from datetime import datetime, timezone
 
+import tracker
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HIST_DIR = os.path.join(ROOT, "data", "history")
 OUT = os.path.join(ROOT, "data", "signals.json")
@@ -336,16 +338,21 @@ def analyze_event(ctx, eid, e, now, splits, picks, pulled_cards):
         open_pts = [x[1] for x in opens if x[1] is not None]
         open_pt = statistics.median(open_pts) if open_pts else None
         best = None
-        for b, x in lv:
+        bettable = [(b, x) for b, x in lv if b in ctx.rec] or lv  # prefer books you can bet in the US
+        for b, x in bettable:
             key = (-ctx.support(mk, outcome, [0, cur_pt, x[2]], [0, x[1], x[2]]) if x[1] is not None else 0, -prob(x[2]))
             if not best or key > best[0]:
                 best = (key, b, x)
         p.update({
+            "id": f"{eid}|{mk}|{desc}|{outcome}", "sport": ctx.sport["key"], "mk": mk, "desc": desc,
+            "outcome": outcome, "home": e["home"], "away": e["away"],
+            "pick_logged": selection(mk, outcome, desc, best[2][1]) if best else None,
             "event": f"{e['away']} @ {e['home']}", "start": e["start"], "league": ctx.sport["label"],
             "market": market_label(mk), "prop": mk not in MAIN, "pick": selection(mk, outcome, desc, cur_pt),
             "open": fmt_pt(mk, open_pt) if mk != "h2h" else fmt_px(opens[0][2]) if opens else "",
             "now": fmt_pt(mk, cur_pt) if mk != "h2h" else (fmt_px(best[2][2]) if best else ""),
-            "best": {"book": best[1], "line": f"{fmt_pt(mk, best[2][1])} {fmt_px(best[2][2])}".strip()} if best else None,
+            "best": {"book": best[1], "line": f"{fmt_pt(mk, best[2][1])} {fmt_px(best[2][2])}".strip(),
+                     "point": best[2][1], "price": best[2][2]} if best else None,
         })
 
 
@@ -381,11 +388,13 @@ def main():
         "splits_loaded": len(splits),
         "picks": out_picks,
         "pulled": out_pulled,
+        "tracker": tracker.public_copy(),
     }
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w") as f:
         json.dump(result, f, indent=1)
     print(f"{len(out_picks)} signals, {len(out_pulled)} pulled props")
+    return result
 
 
 if __name__ == "__main__":

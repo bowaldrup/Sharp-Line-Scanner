@@ -6,7 +6,7 @@
 <title>Sharp Line Scanner</title>
 <style>
   :root{--bg:#0d1117;--card:#161b22;--line:#2a313c;--tx:#e6edf3;--mut:#8b949e;--acc:#3fb950;--hot:#f0883e;--red:#f85149;--blue:#58a6ff;--pur:#bc8cff}
-  *{box-sizing:border-box}
+  *{box-sizing:border-box} [hidden]{display:none!important}
   body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) 0 40px}
   header{padding:16px 16px 8px;position:sticky;top:0;background:var(--bg);z-index:2;border-bottom:1px solid var(--line)}
   h1{font-size:20px;margin:0 0 4px}
@@ -35,15 +35,31 @@
   .empty{color:var(--mut);text-align:center;padding:40px 16px}
   .legend{font-size:12.5px;color:var(--mut);padding:0 16px;max-width:760px;margin:6px auto}
   .legend b{color:var(--tx)}
+  .tabs{display:flex;gap:4px;margin-top:10px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:3px}
+  .tabs button{flex:1;border:0;background:none;color:var(--mut);padding:7px;border-radius:8px;font-size:14px;font-weight:600}
+  .tabs button.on{background:#30363d;color:var(--tx)}
+  .tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+  .tile{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .tile .k{font-size:12px;color:var(--mut)} .tile .v{font-size:22px;font-weight:800;margin-top:2px}
+  .pos{color:var(--acc)} .neg{color:var(--red)}
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th{text-align:left;color:var(--mut);font-weight:600;font-size:12px;padding:4px 0}
+  td{padding:6px 0;border-top:1px solid var(--line)} td.r,th.r{text-align:right}
+  h2{font-size:15px;margin:2px 0 8px}
+  .res{flex:none;font-weight:800;border-radius:8px;padding:4px 9px;font-size:13px}
+  .res-W{background:rgba(63,185,80,.18);color:var(--acc)} .res-L{background:rgba(248,81,73,.18);color:var(--red)}
+  .res-P,.res-V{background:#21262d;color:var(--mut)} .res-pend{background:rgba(88,166,255,.15);color:var(--blue)}
 </style>
 </head>
 <body>
 <header>
   <h1>Sharp Line Scanner</h1>
   <div class="status" id="status">Loading…</div>
+  <div class="tabs" id="tabs"><button data-t="live" class="on">Live signals</button><button data-t="record">Record</button></div>
   <div class="chips" id="leagues"></div>
   <div class="chips" id="types"></div>
   <div class="chips" id="sigs"></div>
+  <div class="chips" id="rtypes" hidden></div>
 </header>
 <main id="list"></main>
 <details class="legend"><summary>What the tags mean</summary>
@@ -103,13 +119,66 @@ function render(){
   }
   $("list").innerHTML=cards.join("")||`<div class="empty">${data.has_key?"No signals right now. Moves show up as books shift.":"Waiting for the first odds pull. Add your ODDS_API_KEY secret and run the workflow."}</div>`;
 }
+let tab="live";
+const rst={league:"All",kind:"All"};
+$("tabs").onclick=e=>{const t=e.target.dataset.t;if(!t)return;tab=t;
+  [...$("tabs").children].forEach(b=>b.classList.toggle("on",b.dataset.t===t));show()};
+function show(){
+  const live=tab==="live";
+  ["types","sigs"].forEach(id=>$(id).hidden=!live); $("rtypes").hidden=live;
+  document.querySelector(".legend").hidden=!live;
+  live?render():renderRecord();
+}
+function agg(rows){
+  const a={w:0,l:0,p:0,u:0,risk:0};
+  rows.forEach(r=>{if(r.result==="W")a.w++;else if(r.result==="L")a.l++;else if(r.result==="P")a.p++;
+    if("WLP".includes(r.result)&&r.result){a.u+=r.units;a.risk+=1}});
+  a.pct=a.w+a.l?(100*a.w/(a.w+a.l)):null; a.roi=a.risk?100*a.u/a.risk:null; return a;
+}
+const sgn=v=>(v>0?"+":"")+v.toFixed(2);
+function table(title,groups){
+  const rows=Object.entries(groups).map(([k,v])=>[k,agg(v)]).filter(([,a])=>a.w+a.l+a.p>0)
+    .sort((x,y)=>y[1].u-x[1].u);
+  if(!rows.length)return "";
+  return `<div class="card"><h2>${title}</h2><table><tr><th>Group</th><th class="r">W-L-P</th><th class="r">Win %</th><th class="r">Units</th></tr>
+  ${rows.map(([k,a])=>`<tr><td>${esc(k)}</td><td class="r">${a.w}-${a.l}-${a.p}</td><td class="r">${a.pct==null?"–":a.pct.toFixed(0)+"%"}</td>
+  <td class="r ${a.u>=0?"pos":"neg"}">${sgn(a.u)}</td></tr>`).join("")}</table></div>`;
+}
+function renderRecord(){
+  const all=(data.tracker&&data.tracker.picks)||[];
+  st.league=rst.league;chips($("leagues"),["All",...new Set(all.map(p=>p.league))],"league");
+  $("leagues").onclick=e=>{const v=e.target.dataset.v;if(v){rst.league=v;st.league=v;renderRecord()}};
+  $("rtypes").innerHTML=["All","Game lines","Props"].map(o=>`<button class="chip ${rst.kind===o?"on":""}" data-v="${o}">${o}</button>`).join("");
+  $("rtypes").onclick=e=>{const v=e.target.dataset.v;if(v){rst.kind=v;renderRecord()}};
+  const rows=all.filter(p=>(rst.league==="All"||p.league===rst.league)&&(rst.kind==="All"||(rst.kind==="Props")===p.prop));
+  if(!rows.length){$("list").innerHTML=`<div class="empty">No picks logged yet. Every signal the page shows gets logged and graded after the game.</div>`;return}
+  const a=agg(rows), pend=rows.filter(r=>!r.result).length, voids=rows.filter(r=>r.result==="V").length;
+  const by=(f)=>{const g={};rows.forEach(r=>[].concat(f(r)).forEach(k=>(g[k]=g[k]||[]).push(r)));return g};
+  const band=r=>r.max_score>=8?"8+ (red)":r.max_score>=5?"5–7.9 (orange)":"2–4.9 (green)";
+  let h=`<div class="tiles">
+    <div class="tile"><div class="k">Record</div><div class="v">${a.w}-${a.l}-${a.p}</div></div>
+    <div class="tile"><div class="k">Win %</div><div class="v">${a.pct==null?"–":a.pct.toFixed(1)+"%"}</div></div>
+    <div class="tile"><div class="k">Units (1u each)</div><div class="v ${a.u>=0?"pos":"neg"}">${sgn(a.u)}</div></div>
+    <div class="tile"><div class="k">ROI</div><div class="v ${(a.roi||0)>=0?"pos":"neg"}">${a.roi==null?"–":a.roi.toFixed(1)+"%"}</div></div>
+  </div><div class="status" style="padding:2px 2px 0">${pend} pending · ${voids} void (player sat or no score) · graded at the best US book price when first flagged</div>`;
+  h+=table("By signal",by(r=>r.tags))+table("By top score",by(band))+table("By league",by(r=>r.league))+table("By market",by(r=>r.market));
+  h+=`<div class="card"><h2>Recent picks</h2>${rows.slice(0,60).map(r=>{
+    const res=r.result||"pend", lbl=r.result?(r.result==="V"?"VOID":r.result):"…";
+    const px=r.price>0?"+"+r.price:r.price;
+    return `<div style="border-top:1px solid var(--line);padding:8px 0"><div class="top"><div>
+      <div class="ev">${esc(r.league)} · ${esc(r.event)} · ${when(r.start)}</div>
+      <div style="font-weight:700">${esc(r.pick)} <span class="ev">${px} ${esc(bk(r.book||""))}</span></div>
+      <div class="ev">${r.tags.map(esc).join(" · ")} · score ${r.max_score}${r.final?" · "+esc(r.final):""}</div></div>
+      <div class="res res-${res}">${lbl}${r.result&&r.result!=="V"?`<div style="font-size:11px;font-weight:600">${sgn(r.units)}</div>`:""}</div></div></div>`}).join("")}</div>`;
+  $("list").innerHTML=h;
+}
 async function load(){
   try{
     const r=await fetch("data/signals.json?t="+Date.now());
     data=await r.json();
     const cr=data.credits_remaining!=null?` · ${Math.round(data.credits_remaining).toLocaleString()} credits left`:"";
     $("status").textContent=`Updated ${ago(data.generated)} · ${data.picks.length} signals · ${data.pulled.length} pulled${cr}`;
-    render();
+    show();
   }catch(e){$("status").textContent="Couldn't load data/signals.json yet."}
 }
 load();setInterval(load,5*60*1000);

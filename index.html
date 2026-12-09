@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sharp Line Scanner</title>
+<style>
+  :root{--bg:#0d1117;--card:#161b22;--line:#2a313c;--tx:#e6edf3;--mut:#8b949e;--acc:#3fb950;--hot:#f0883e;--red:#f85149;--blue:#58a6ff;--pur:#bc8cff}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:env(safe-area-inset-top) 0 40px}
+  header{padding:16px 16px 8px;position:sticky;top:0;background:var(--bg);z-index:2;border-bottom:1px solid var(--line)}
+  h1{font-size:20px;margin:0 0 4px}
+  .status{color:var(--mut);font-size:12.5px}
+  .chips{display:flex;gap:6px;overflow-x:auto;padding:8px 0 2px;scrollbar-width:none}
+  .chips::-webkit-scrollbar{display:none}
+  .chip{flex:none;border:1px solid var(--line);background:var(--card);color:var(--tx);border-radius:999px;padding:6px 12px;font-size:13px}
+  .chip.on{background:var(--blue);border-color:var(--blue);color:#0d1117;font-weight:600}
+  main{padding:12px;display:grid;gap:10px;max-width:760px;margin:0 auto}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+  .top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
+  .ev{color:var(--mut);font-size:12.5px}
+  .pick{font-size:17px;font-weight:700;margin:2px 0}
+  .score{flex:none;min-width:44px;text-align:center;border-radius:10px;padding:6px 8px;font-weight:800;font-size:16px}
+  .s-hi{background:rgba(248,81,73,.18);color:var(--red)} .s-md{background:rgba(240,136,62,.18);color:var(--hot)} .s-lo{background:rgba(63,185,80,.15);color:var(--acc)}
+  .tags{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 6px}
+  .tag{font-size:11px;font-weight:700;letter-spacing:.3px;padding:3px 7px;border-radius:6px;background:#21262d;color:var(--tx)}
+  .t-STEAM{background:rgba(248,81,73,.2);color:#ff7b72} .t-SHARP{background:rgba(188,140,255,.2);color:var(--pur)}
+  .t-RLM{background:rgba(240,136,62,.2);color:var(--hot)} .t-STALE,.t-OUTLIER{background:rgba(63,185,80,.18);color:var(--acc)}
+  .t-PROP,.t-MONEY{background:rgba(88,166,255,.2);color:var(--blue)} .t-OFF{background:rgba(248,81,73,.25);color:#ffa198}
+  .row{display:flex;gap:14px;font-size:13px;color:var(--mut);flex-wrap:wrap}
+  .row b{color:var(--tx);font-weight:600}
+  details{margin-top:6px;font-size:13px;color:var(--mut)}
+  details summary{cursor:pointer;color:var(--blue)}
+  details li{margin:3px 0}
+  .empty{color:var(--mut);text-align:center;padding:40px 16px}
+  .legend{font-size:12.5px;color:var(--mut);padding:0 16px;max-width:760px;margin:6px auto}
+  .legend b{color:var(--tx)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Sharp Line Scanner</h1>
+  <div class="status" id="status">Loading…</div>
+  <div class="chips" id="leagues"></div>
+  <div class="chips" id="types"></div>
+  <div class="chips" id="sigs"></div>
+</header>
+<main id="list"></main>
+<details class="legend"><summary>What the tags mean</summary>
+  <p><b>STEAM</b> 3+ books moved the same line the same way within 45 min (2+ for props).<br>
+  <b>SHARP FIRST</b> Pinnacle / BetOnline / LowVig moved before the rec books.<br>
+  <b>RLM</b> line moved against the side most bets are on (needs data/public_splits.json). <b>RLM*</b> proxy: public assumed on favorite / over.<br>
+  <b>$>TIX</b> money % well above ticket % on that side.<br>
+  <b>STALE</b> a rec book still beats the sharp book's fair price or number. <b>OUTLIER</b> a prop number far off the market median.<br>
+  <b>PROP MOVE</b> prop number moved a lot since first seen. <b>OFF BOARD</b> books pulled a player's prop before the game (often injury or lineup news).<br>
+  Score adds up the signals on one side. 8+ is a strong stack. These are market signals, not guarantees.</p>
+</details>
+<script>
+const BOOKS={pinnacle:"Pinnacle",betonlineag:"BetOnline",lowvig:"LowVig",draftkings:"DraftKings",fanduel:"FanDuel",betmgm:"BetMGM",williamhill_us:"Caesars",espnbet:"ESPN BET",fanatics:"Fanatics",betrivers:"BetRivers"};
+const bk=k=>BOOKS[k]||k;
+const st={league:"All",type:"All",sig:"All"};
+let data=null;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const when=iso=>new Date(iso).toLocaleString([], {weekday:"short",hour:"numeric",minute:"2-digit"});
+const ago=ts=>{const m=Math.round((Date.now()/1000-ts)/60);return m<60?`${m}m ago`:`${(m/60).toFixed(1)}h ago`};
+const tagCls=t=>"t-"+t.split(/[ *$>]/).filter(Boolean)[0].replace("TIX","MONEY");
+function chips(el,opts,key){
+  el.innerHTML=opts.map(o=>`<button class="chip ${st[key]===o?"on":""}" data-v="${esc(o)}">${esc(o)}</button>`).join("");
+  el.onclick=e=>{const v=e.target.dataset.v;if(v){st[key]=v;render()}};
+}
+function render(){
+  const picks=data.picks||[], pulled=data.pulled||[];
+  const leagues=["All",...new Set([...picks,...pulled].map(p=>p.league))];
+  chips($("leagues"),leagues,"league");
+  chips($("types"),["All","Game lines","Props","Off board"],"type");
+  chips($("sigs"),["All","STEAM","SHARP FIRST","RLM","STALE","PROP MOVE"],"sig");
+  const lg=p=>st.league==="All"||p.league===st.league;
+  let cards=[];
+  if(st.type!=="Off board"){
+    picks.filter(lg).filter(p=>st.type==="All"||(st.type==="Props")===p.prop)
+      .filter(p=>st.sig==="All"||p.tags.some(t=>t.startsWith(st.sig)))
+      .forEach(p=>{
+        const c=p.score>=8?"s-hi":p.score>=5?"s-md":"s-lo";
+        cards.push(`<div class="card"><div class="top"><div>
+          <div class="ev">${esc(p.league)} · ${esc(p.event)} · ${when(p.start)}</div>
+          <div class="pick">${esc(p.pick)}</div><div class="ev">${esc(p.market)}</div></div>
+          <div class="score ${c}">${p.score}</div></div>
+          <div class="tags">${p.tags.map(t=>`<span class="tag ${tagCls(t)}">${esc(t)}</span>`).join("")}</div>
+          <div class="row"><span>Open <b>${esc(p.open)}</b></span><span>Now <b>${esc(p.now)}</b></span>
+          ${p.best?`<span>Best <b>${esc(bk(p.best.book))} ${esc(p.best.line)}</b></span>`:""}</div>
+          <details><summary>Why</summary><ul>${p.details.map(d=>`<li>${esc(d.replace(/\b[a-z_]+(?=[ ,)])/g,w=>BOOKS[w]||w))}</li>`).join("")}</ul></details></div>`);
+      });
+  }
+  if((st.type==="All"||st.type==="Off board"||st.type==="Props")&&(st.sig==="All")){
+    pulled.filter(lg).forEach(p=>{
+      cards.push(`<div class="card"><div class="top"><div>
+        <div class="ev">${esc(p.league)} · ${esc(p.event)} · ${when(p.start)}</div>
+        <div class="pick">${esc(p.player)} — props pulled</div></div></div>
+        <div class="tags"><span class="tag t-OFF">OFF BOARD</span></div>
+        <div class="row">${p.items.map(i=>`<span><b>${esc(i.market)}</b> · ${i.books.map(bk).join(", ")} · ${ago(i.at)}</span>`).join("")}</div></div>`);
+    });
+  }
+  $("list").innerHTML=cards.join("")||`<div class="empty">${data.has_key?"No signals right now. Moves show up as books shift.":"Waiting for the first odds pull. Add your ODDS_API_KEY secret and run the workflow."}</div>`;
+}
+async function load(){
+  try{
+    const r=await fetch("data/signals.json?t="+Date.now());
+    data=await r.json();
+    const cr=data.credits_remaining!=null?` · ${Math.round(data.credits_remaining).toLocaleString()} credits left`:"";
+    $("status").textContent=`Updated ${ago(data.generated)} · ${data.picks.length} signals · ${data.pulled.length} pulled${cr}`;
+    render();
+  }catch(e){$("status").textContent="Couldn't load data/signals.json yet."}
+}
+load();setInterval(load,5*60*1000);
+</script>
+</body>
+</html>

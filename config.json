@@ -1,0 +1,49 @@
+{
+  "_help": "Edit this file to tune the scanner. Intervals are in minutes. Every Odds API call costs credits: game lines cost 3 per sport per pull, props cost 1 per market per game.",
+
+  "main_interval_min": 30,
+  "props_interval_min": 120,
+  "lookahead_hours": 36,
+  "props_lookahead_hours": 14,
+  "max_prop_games_per_sport": 12,
+  "stop_props_below_credits": 3000,
+  "stop_all_below_credits": 300,
+
+  "sharp_books": ["pinnacle", "betonlineag", "lowvig"],
+  "rec_books": ["draftkings", "fanduel", "betmgm", "williamhill_us", "espnbet", "fanatics", "betrivers"],
+
+  "signals": {
+    "steam_window_min": 45,
+    "steam_min_books": 3,
+    "steam_min_books_props": 2,
+    "rlm_units": 1.0,
+    "public_pct_threshold": 60,
+    "money_vs_tickets_gap": 15,
+    "min_ev_pct": 2.0,
+    "gap_units": 2.0,
+    "prop_move_units": 2.0,
+    "prob_unit": 0.025,
+    "lookback_hours": 18,
+    "pulled_recent_hours": 6,
+    "min_score": 2.0
+  },
+
+  "sports": [
+    {"key": "americanfootball_nfl", "label": "NFL", "spread_unit": 0.5, "total_unit": 0.5,
+     "props": ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"]},
+    {"key": "americanfootball_ncaaf", "label": "CFB", "spread_unit": 0.5, "total_unit": 1.0, "props": []},
+    {"key": "basketball_nba", "label": "NBA", "spread_unit": 0.5, "total_unit": 1.0,
+     "props": ["player_points", "player_rebounds", "player_assists", "player_threes"]},
+    {"key": "basketball_ncaab", "label": "CBB", "spread_unit": 0.5, "total_unit": 1.0, "props": []},
+    {"key": "icehockey_nhl", "label": "NHL", "spread_unit": 0.5, "total_unit": 0.5,
+     "props": ["player_shots_on_goal", "player_points"]},
+    {"key": "baseball_mlb", "label": "MLB", "spread_unit": 0.5, "total_unit": 0.5,
+     "props": ["pitcher_strikeouts", "batter_total_bases", "batter_hits"]},
+    {"key": "soccer_epl", "label": "EPL", "spread_unit": 0.25, "total_unit": 0.25, "props": []},
+    {"key": "soccer_spain_la_liga", "label": "La Liga", "spread_unit": 0.25, "total_unit": 0.25, "props": []},
+    {"key": "soccer_italy_serie_a", "label": "Serie A", "spread_unit": 0.25, "total_unit": 0.25, "props": []},
+    {"key": "soccer_germany_bundesliga", "label": "Bundesliga", "spread_unit": 0.25, "total_unit": 0.25, "props": []},
+    {"key": "soccer_uefa_champs_league", "label": "UCL", "spread_unit": 0.25, "total_unit": 0.25, "props": []},
+    {"key": "soccer_usa_mls", "label": "MLS", "spread_unit": 0.25, "total_unit": 0.25, "props": []}
+  ]
+}

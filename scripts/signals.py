@@ -53,6 +53,23 @@ def prob(price):
     return 100 / (price + 100) if price > 0 else -price / (-price + 100)
 
 
+def devig_power(probs):
+    """Remove the book's margin with the power method: find k so the
+    probabilities raised to k add up to 1. Unlike an even split, this puts
+    more of the margin on the long shot, which matches how books price."""
+    lo, hi = 0.5, 3.0
+    for _ in range(60):
+        k = (lo + hi) / 2
+        if sum(p ** k for p in probs.values()) > 1:
+            lo = k
+        else:
+            hi = k
+    k = (lo + hi) / 2
+    out = {o: p ** k for o, p in probs.items()}
+    tot = sum(out.values())
+    return {o: v / tot for o, v in out.items()}
+
+
 def decimal(price):
     return 1 + (price / 100 if price > 0 else 100 / -price)
 
@@ -256,9 +273,8 @@ def analyze_event(ctx, eid, e, now, splits, picks, pulled_cards):
         for sb in ctx.sharp:
             cur = {o: books[sb]["s"][-1] for o, books in outs.items() if sb in books and live(books[sb])}
             if len(cur) == len(outs) and len(cur) >= 2:
-                probs = {o: prob(x[2]) for o, x in cur.items()}
-                tot = sum(probs.values())
-                fair = {o: (cur[o][1], probs[o] / tot) for o in cur}
+                fp = devig_power({o: prob(x[2]) for o, x in cur.items()})
+                fair = {o: (cur[o][1], fp[o]) for o in cur}
                 ref_name = sb
                 break
         for outcome, books in outs.items():
@@ -269,6 +285,8 @@ def analyze_event(ctx, eid, e, now, splits, picks, pulled_cards):
                     if b not in ctx.rec or not live(r):
                         continue
                     pt, px = r["s"][-1][1], r["s"][-1][2]
+                    if px > sg.get("stale_max_odds", 400):
+                        continue  # long shots: fair-price error is bigger than the edge
                     if pt == sp_pt:
                         ev = (fp * decimal(px) - 1) * 100
                         if ev >= sg["min_ev_pct"] and (not best_gap or ev > best_gap[0]):

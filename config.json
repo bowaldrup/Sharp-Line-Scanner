@@ -25,13 +25,15 @@
     "prob_unit": 0.025,
     "lookback_hours": 18,
     "pulled_recent_hours": 6,
-    "min_score": 2.0
+    "min_score": 2.0,
+    "hold_min_hours": 1,
+    "faded_units": 0.5
   },
 
   "sports": [
-    {"key": "americanfootball_nfl", "label": "NFL", "spread_unit": 0.5, "total_unit": 0.5,
+    {"key": "americanfootball_nfl", "label": "NFL", "spread_unit": 0.5, "total_unit": 0.5, "key_numbers": [3, 7, 10],
      "props": ["player_pass_yds", "player_rush_yds", "player_reception_yds", "player_receptions"]},
-    {"key": "americanfootball_ncaaf", "label": "CFB", "spread_unit": 0.5, "total_unit": 1.0, "props": []},
+    {"key": "americanfootball_ncaaf", "label": "CFB", "spread_unit": 0.5, "total_unit": 1.0, "key_numbers": [3, 7, 10, 14], "props": []},
     {"key": "basketball_nba", "label": "NBA", "spread_unit": 0.5, "total_unit": 1.0,
      "props": ["player_points", "player_rebounds", "player_assists", "player_threes"]},
     {"key": "basketball_ncaab", "label": "CBB", "spread_unit": 0.5, "total_unit": 1.0, "props": []},

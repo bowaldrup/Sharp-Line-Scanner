@@ -27,6 +27,8 @@
   .t-STEAM{background:rgba(248,81,73,.2);color:#ff7b72} .t-SHARP{background:rgba(188,140,255,.2);color:var(--pur)}
   .t-RLM{background:rgba(240,136,62,.2);color:var(--hot)} .t-STALE,.t-OUTLIER{background:rgba(63,185,80,.18);color:var(--acc)}
   .t-PROP,.t-MONEY{background:rgba(88,166,255,.2);color:var(--blue)} .t-OFF{background:rgba(248,81,73,.25);color:#ffa198}
+  .t-HELD,.t-KEY,.t-BUYBACK{background:rgba(63,185,80,.18);color:var(--acc)}
+  .t-FADED,.t-REC,.t-REVERSED{background:#21262d;color:var(--mut);text-decoration:line-through}
   .row{display:flex;gap:14px;font-size:13px;color:var(--mut);flex-wrap:wrap}
   .row b{color:var(--tx);font-weight:600}
   details{margin-top:6px;font-size:13px;color:var(--mut)}
@@ -69,6 +71,8 @@
   <b>$>TIX</b> money % well above ticket % on that side.<br>
   <b>STALE</b> a rec book still beats the sharp book's fair price or number. <b>OUTLIER</b> a prop number far off the market median.<br>
   <b>PROP MOVE</b> prop number moved a lot since first seen. <b>OFF BOARD</b> books pulled a player's prop before the game (often injury or lineup news).<br>
+  <b>Trap checks on steam:</b> <b>HELD</b> line stayed moved 1h+ (+1). <b>SHARP CONFIRM</b> sharp book moved the same way (+0.5). <b>KEY #</b> spread crossed a key number like 3 or 7 (+1). <b>BUYBACK</b> both sides steamed and this side was hit last (+1).
+  Crossed-out tags cut the score: <b>FADED</b> line drifted back, <b>REC ONLY</b> sharp books didn't follow, <b>REVERSED</b> this move got steamed back the other way.<br>
   Score adds up the signals on one side. 8+ is a strong stack. These are market signals, not guarantees.</p>
 </details>
 <script>
@@ -90,7 +94,7 @@ function render(){
   const leagues=["All",...new Set([...picks,...pulled].map(p=>p.league))];
   chips($("leagues"),leagues,"league");
   chips($("types"),["All","Game lines","Props","Off board"],"type");
-  chips($("sigs"),["All","STEAM","SHARP FIRST","RLM","STALE","PROP MOVE"],"sig");
+  chips($("sigs"),["All","STEAM","HELD","SHARP FIRST","RLM","KEY #","BUYBACK","STALE","PROP MOVE"],"sig");
   const lg=p=>st.league==="All"||p.league===st.league;
   let cards=[];
   if(st.type!=="Off board"){

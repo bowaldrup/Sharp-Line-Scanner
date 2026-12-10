@@ -10,6 +10,14 @@ Signals
   OUTLIER     a prop number at one book is far off the market median
   PROP MOVE   a player prop's number moved a lot since we first saw it
   OFF BOARD   books pulled a player's prop while the game is still pre-game
+Trap checks on every steam move (they raise or cut the steam score):
+  HELD        the line is still where the steam took it after an hour or more  (+1)
+  FADED       the line drifted back toward where it started                     (x0.4)
+  SHARP CONFIRM  rec books steamed and a sharp book had moved the same way      (+0.5)
+  REC ONLY    only rec books moved and the sharp books did not follow           (x0.5)
+  KEY #       a spread moved onto or through a key number (NFL/CFB 3, 7...)     (+1)
+  BUYBACK     both sides steamed; this side was hit last                        (+1)
+  REVERSED    both sides steamed; this side was steamed back the other way      (x0.5)
 Writes data/signals.json for the web page.
 """
 import json
@@ -176,6 +184,7 @@ def analyze_event(ctx, eid, e, now, splits, picks, pulled_cards):
         # ---------- STEAM ----------
         window = sg["steam_window_min"] * 60
         min_books = sg["steam_min_books_props"] if is_prop else sg["steam_min_books"]
+        steam_hits = {}
         for outcome, books in outs.items():
             times = sorted({x[0] for r in books.values() for x in r["s"]
                             if x[0] >= now - sg["lookback_hours"] * 3600})
@@ -196,23 +205,79 @@ def analyze_event(ctx, eid, e, now, splits, picks, pulled_cards):
                     if not best or len(movers) >= len(best[1]):
                         best = (t, movers)
             if best:
-                t, movers = best
-                sharp_t = [m[2] for m in movers if m[0] in ctx.sharp]
-                rec_t = [m[2] for m in movers if m[0] in ctx.rec]
-                sharp_first = bool(sharp_t) and (not rec_t or min(sharp_t) < min(rec_t))
-                ago = (now - t) / 3600
-                score = 3 + 0.5 * (len(movers) - min_books) + (1 if sharp_first else 0)
-                if ago > 3:
+                steam_hits[outcome] = best
+
+        # Two-way market where both sides steamed: the later move is the one that
+        # stuck (often sharps "buying back" after moving the line the other way).
+        later = None
+        if len(steam_hits) == 2:
+            later = max(steam_hits, key=lambda o: steam_hits[o][0])
+
+        for outcome, (t, movers) in steam_hits.items():
+            books = outs[outcome]
+            sharp_t = [m[2] for m in movers if m[0] in ctx.sharp]
+            rec_t = [m[2] for m in movers if m[0] in ctx.rec]
+            sharp_first = bool(sharp_t) and (not rec_t or min(sharp_t) < min(rec_t))
+            ago = (now - t) / 3600
+            score = 3 + 0.5 * (len(movers) - min_books) + (1 if sharp_first else 0)
+            if ago > 3:
+                score *= 0.5
+            checks = []  # (tag, detail) shown with the steam
+            rec_only = False
+
+            # 1. HELD / FADED: is the line still where the steam took it?
+            left = [ctx.support(mk, outcome, m[3], books[m[0]]["s"][-1])
+                    for m in movers if live(books[m[0]])]
+            hold = statistics.median(left) if left else None
+            if hold is not None and hold < sg.get("faded_units", 0.5):
+                score *= 0.4
+                checks.append(("FADED", f"Trap check: line drifted back ({hold:.1f} units of the move left)"))
+            elif hold is not None and ago >= sg.get("hold_min_hours", 1) and hold >= 1:
+                score += 1
+                checks.append(("HELD", f"Move has held for {ago:.1f}h"))
+
+            # 2. SHARP CONFIRM / REC ONLY: did the sharp books go the same way?
+            if not sharp_t:
+                su = [ctx.support(mk, outcome, books[sb]["s"][0], books[sb]["s"][-1])
+                      for sb in ctx.sharp if sb in books and live(books[sb])]
+                if su and max(su) >= 0.5:
+                    score += 0.5
+                    checks.append(("SHARP CONFIRM", "Sharp book had already moved this way"))
+                elif su:
                     score *= 0.5
-                a, c = movers[0][3], movers[0][4]
-                p = pick(mk, desc, outcome)
-                frm = fmt_pt(mk, a[1]) if a[1] != c[1] else fmt_px(a[2])
-                to = fmt_pt(mk, c[1]) if a[1] != c[1] else fmt_px(c[2])
-                add(p, "STEAM", score,
-                    f"Steam: {len(movers)} books moved {frm} → {to} within {sg['steam_window_min']} min "
-                    f"({', '.join(m[0] for m in movers)}), {ago:.1f}h ago")
-                if sharp_first:
-                    add(p, "SHARP FIRST", 0, "Sharp book moved before the rec books")
+                    rec_only = True
+                    checks.append(("REC ONLY", "Trap check: only rec books moved; sharp books did not follow "
+                                               "(often risk balancing, not information)"))
+
+            # 3. KEY #: spread moved onto or through a key number
+            a, c = movers[0][3], movers[0][4]
+            keys = ctx.sport.get("key_numbers") or []
+            if mk == "spreads" and keys and a[1] is not None and c[1] is not None and a[1] != c[1]:
+                lo, hi = sorted((abs(a[1]), abs(c[1])))
+                crossed = [k for k in keys if lo <= k <= hi]
+                if crossed:
+                    score += 1
+                    checks.append(("KEY #", f"Moved through key number {', '.join(f'{k:g}' for k in crossed)}"))
+
+            # 4. BUYBACK / REVERSED: both sides of the market steamed
+            if later:
+                if outcome == later and not rec_only:
+                    score += 1
+                    checks.append(("BUYBACK", "Line was steamed the other way first, then hit back to this side"))
+                elif outcome != later:
+                    score *= 0.5
+                    checks.append(("REVERSED", "Trap check: this move was later steamed back the other way"))
+
+            p = pick(mk, desc, outcome)
+            frm = fmt_pt(mk, a[1]) if a[1] != c[1] else fmt_px(a[2])
+            to = fmt_pt(mk, c[1]) if a[1] != c[1] else fmt_px(c[2])
+            add(p, "STEAM", score,
+                f"Steam: {len(movers)} books moved {frm} → {to} within {sg['steam_window_min']} min "
+                f"({', '.join(m[0] for m in movers)}), {ago:.1f}h ago")
+            if sharp_first:
+                add(p, "SHARP FIRST", 0, "Sharp book moved before the rec books")
+            for tag, detail in checks:
+                add(p, tag, 0, detail)
 
         # ---------- OPEN -> NOW consensus move ----------
         moves = {}

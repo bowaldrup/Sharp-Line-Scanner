@@ -28,6 +28,11 @@ WEATHER_EVERY = 60
 MARKETS_EVERY = 600
 SETTLE_EVERY = 900
 GOAL_SIGNALS, GOAL_FILLS = 200, 50
+# Strategy 2: post our own bid and wait for a seller. Makers pay no fee.
+BID = 0.92             # price of the pretend bid; needs 92% wins to break even
+LATE_HOUR = 17         # "late" bids only from 5 PM local standard time
+LATE_GAP = 2           # ...and only on buckets starting 2+ degrees above the high so far
+BID_EVERY = 60
 PORT = int(os.environ.get("WX_PORT", "8791"))
 PM = os.environ.get("WX_PM", "https://gateway.polymarket.us")
 WX = os.environ.get("WX_METAR", "https://aviationweather.gov")
@@ -316,11 +321,31 @@ COLS = ["market", "event", "day", "station", "event_title", "bucket", "bet", "se
         "fees", "missed", "result", "pnl", "fee_coef"]
 
 
+BID_COLS = ["market", "event", "station", "event_title", "bucket", "bet", "kind", "price", "size", "posted_at",
+            "reading", "status", "last_shares", "qty", "cost", "filled_at", "result", "pnl"]
+
+
+def bid_summary(c):
+    rows = [dict(r) for r in c.execute("SELECT * FROM bids WHERE status != 'would take' ORDER BY id DESC")]
+    out = {"rows": rows}
+    for kind in ("settled", "late"):
+        k = [r for r in rows if r["kind"] == kind]
+        f = [r for r in k if r["qty"]]
+        fd = [r for r in f if r["pnl"] is not None]
+        out[kind] = {"posted": len(k), "filled": len(f), "done": len(fd),
+                     "wins": sum(r["result"] == "won" for r in fd), "pnl": sum(r["pnl"] for r in fd),
+                     "right": sum(r["result"] == "won" for r in k if r["result"]),
+                     "graded": sum(1 for r in k if r["result"])}
+    out["pnl"] = out["settled"]["pnl"] + out["late"]["pnl"]
+    return out
+
+
 def db():
     os.makedirs(HOME, exist_ok=True)
     c = sqlite3.connect(os.path.join(HOME, "weather.db"), timeout=30)
     c.row_factory = sqlite3.Row
     c.execute("CREATE TABLE IF NOT EXISTS signals (id INTEGER PRIMARY KEY, %s, UNIQUE(market))" % ", ".join(COLS))
+    c.execute("CREATE TABLE IF NOT EXISTS bids (id INTEGER PRIMARY KEY, %s, UNIQUE(market))" % ", ".join(BID_COLS))
     return c
 
 
@@ -350,6 +375,68 @@ def look_at_price(c, row):
     c.commit()
 
 
+def late_bet(mk, ev, x):
+    """Not settled yet but very likely: late in the day, bucket well above today's high."""
+    if ev["side"] != "high" or x["hi"] is None or x["final"] or mk["lo"] is None:
+        return None
+    local = now().astimezone(timezone(timedelta(hours=STD_OFFSET[ev["station"]])))
+    if local.date() != ev["day"] or local.hour < LATE_HOUR:
+        return None
+    return "NO" if mk["lo"] >= x["hi"] + LATE_GAP else None
+
+
+def post_bids(c, ev, x):
+    for mk in ev["markets"]:
+        if mk["closed"]:
+            continue
+        settled, late = decide(mk, ev["side"], x), late_bet(mk, ev, x)
+        for r in c.execute("SELECT * FROM bids WHERE market=? AND status='resting'", (mk["slug"],)).fetchall():
+            if r["bet"] not in (settled, late):    # the weather turned: pull the bid
+                c.execute("UPDATE bids SET status='pulled' WHERE id=?", (r["id"],))
+        bet, kind = (settled, "settled") if settled else (late, "late") if late else (None, None)
+        if bet:
+            k = "hi" if ev["side"] == "high" else "lo"
+            c.execute("INSERT OR IGNORE INTO bids (market,event,station,event_title,bucket,bet,kind,price,size,"
+                      "posted_at,reading,status) VALUES (?,?,?,?,?,?,?,?,?,?,?,'new')",
+                      (mk["slug"], ev["slug"], ev["station"], ev["title"], mk["title"], bet, kind, BID,
+                       round(STAKE / BID, 4), now().isoformat(), x[k]))
+    c.commit()
+
+
+def check_bids(c):
+    """A pretend bid fills only when the exchange shows new trades at a price
+    worse than ours for the other side, so our cheaper order would have gone first."""
+    for r in c.execute("SELECT * FROM bids WHERE status IN ('new','resting')").fetchall():
+        try:
+            d = fetch_json(PM + "/v1/markets/%s/book" % urllib.parse.quote(r["market"])).get("marketData") or {}
+        except Exception as e:
+            note_error("bid " + r["market"], e)
+            continue
+        if d.get("state") not in (None, "MARKET_STATE_OPEN"):
+            c.execute("UPDATE bids SET status='closed' WHERE id=?", (r["id"],))
+            continue
+        st = d.get("stats") or {}
+        shares = float(st.get("sharesTraded") or 0)
+        if r["status"] == "new":
+            # If someone already sells at our price or better, it's a take, not a bid: strategy 1 covers it.
+            asks = asks_for({"marketData": d}, r["bet"])
+            status = "would take" if asks and asks[0][0] <= r["price"] else "resting"
+            c.execute("UPDATE bids SET status=?, last_shares=? WHERE id=?", (status, shares, r["id"]))
+            continue
+        px = float((st.get("lastTradePx") or {}).get("value") or "nan")
+        new = shares - (r["last_shares"] or 0)
+        through = px > 1 - r["price"] + 1e-9 if r["bet"] == "NO" else px < r["price"] - 1e-9
+        qty = r["qty"] or 0
+        if new > 0 and through:
+            qty = min(r["size"], qty + new)
+            c.execute("UPDATE bids SET qty=?, cost=?, filled_at=COALESCE(filled_at,?) WHERE id=?",
+                      (round(qty, 4), round(qty * r["price"], 4), now().isoformat(), r["id"]))
+        if qty >= r["size"] - 0.005:
+            c.execute("UPDATE bids SET status='filled' WHERE id=?", (r["id"],))
+        c.execute("UPDATE bids SET last_shares=? WHERE id=?", (shares, r["id"]))
+    c.commit()
+
+
 def scan(c, events, obs):
     live = []
     for ev in events.values():
@@ -373,12 +460,15 @@ def scan(c, events, obs):
             if cur.rowcount:
                 print("SIGNAL %s: %s %s (%s reported %s)" % (ev["title"], bet, mk["title"], ev["station"], x[k]), flush=True)
         c.commit()
+        post_bids(c, ev, x)
     STATUS["live"] = live
 
 
 def settle(c):
     """Grade every signal with Polymarket's own result, never with our own weather reading."""
-    for (slug,) in c.execute("SELECT DISTINCT event FROM signals WHERE result IS NULL").fetchall():
+    todo = c.execute("SELECT event FROM signals WHERE result IS NULL UNION "
+                     "SELECT event FROM bids WHERE result IS NULL").fetchall()
+    for (slug,) in todo:
         try:
             ev = fetch_json(PM + "/v1/events/slug/" + urllib.parse.quote(slug))
             ev = ev.get("event") or ev
@@ -395,6 +485,10 @@ def settle(c):
                     won = r["bet"] == winner
                     pnl = None if r["qty"] is None else round((r["qty"] if won else 0) - r["cost"] - r["fees"], 4)
                     c.execute("UPDATE signals SET result=?, pnl=? WHERE id=?", ("won" if won else "lost", pnl, r["id"]))
+                for b in c.execute("SELECT * FROM bids WHERE market=? AND result IS NULL", (mk["slug"],)).fetchall():
+                    won = b["bet"] == winner
+                    pnl = round((b["qty"] if won else 0) - b["cost"], 4) if b["qty"] else None
+                    c.execute("UPDATE bids SET result=?, pnl=? WHERE id=?", ("won" if won else "lost", pnl, b["id"]))
             c.commit()
         except Exception as e:
             note_error("settling " + slug, e)
@@ -414,7 +508,7 @@ def summary(c):
         low = (p + z * z / (2 * n) - z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
     pnl = sum(r["pnl"] for r in fd)
     if len(rows) < GOAL_SIGNALS or n < GOAL_FILLS:
-        verdict = "Still testing. No verdict before %d signals and %d finished trades." % (GOAL_SIGNALS, GOAL_FILLS)
+        verdict = "Still testing."
     elif pnl <= 0:
         verdict = "Failed. It loses money after costs."
     elif low <= need:
@@ -449,6 +543,7 @@ def ago(ts):
 def page():
     c = db()
     s = summary(c)
+    b = bid_summary(c)
     c.close()
     e = html.escape
 
@@ -460,21 +555,41 @@ def page():
          "<h1>Edgar Weather</h1><p class=dim>Paper only. Weather checked %s, markets %s.</p>" % (ago(STATUS["weather"]), ago(STATUS["markets"])),
          "<div class='pnl %s'>%s$%.2f</div><p class=dim>Pretend profit after fees, %d finished trades</p>"
          % ("up" if s["pnl"] >= 0 else "down", "-" if s["pnl"] < 0 else "", abs(s["pnl"]), s["filled_done"]),
-         "<div class=bar><i style='width:%d%%'></i></div><p>%d of %d signals. %s</p>"
-         % (min(100, 100 * s["signals"] // GOAL_SIGNALS), s["signals"], GOAL_SIGNALS, e(s["verdict"])),
+         "<div class=bar><i style='width:%d%%'></i></div><p>%d of %d finished trades. %s</p>"
+         % (min(100, 100 * s["filled_done"] // GOAL_FILLS), s["filled_done"], GOAL_FILLS, e(s["verdict"])),
          "<h2>Is it working?</h2>",
          row("Weather calls right", "Graded by Polymarket's result", "%d of %d" % (s["right"], s["graded"])),
          row("Prices it could get", "Signals that led to a pretend trade", "%d of %d" % (s["fills"], s["signals"])),
          row("Trades won", "Wins needed to break even at prices paid", "%d of %d" % (s["wins"], s["filled_done"]),
              "needs %.1f%%" % (100 * s["need"]) if s["need"] else ""),
-         "<h2>Today's cities</h2>"]
+         "<h2>Strategy 2: posting bids</h2>"
+         "<p class=dim>Bids %.0f\u00a2 and waits for a seller. No fees. Needs %.0f%% wins to break even.</p>"
+         "<div class='pnl %s' style='font-size:36px;margin-top:8px'>%s$%.2f</div>"
+         % (100 * BID, 100 * BID, "up" if b["pnl"] >= 0 else "down", "-" if b["pnl"] < 0 else "", abs(b["pnl"]))]
+    for kind, name, note in (("settled", "Already settled", "The weather already decided it"),
+                             ("late", "Late-day guesses", "After 5 PM, bucket %d\u00b0+ above the high" % LATE_GAP)):
+        k = b[kind]
+        h.append(row(name, "%s. Filled %d of %d bids" % (note, k["filled"], k["posted"]),
+                     "%d of %d won" % (k["wins"], k["done"]),
+                     "%s$%.2f" % ("-" if k["pnl"] < 0 else "+", abs(k["pnl"]))))
+    if b["late"]["graded"]:
+        h.append("<p class=dim>Late guesses right, filled or not: %d of %d</p>" % (b["late"]["right"], b["late"]["graded"]))
+    h.append("<h2>Today's cities</h2>")
     for x in STATUS["live"]:
         h.append(row(e(x["title"]), "%s, now %s" % (x["station"], "%d\u00b0" % x["latest"] if x["latest"] is not None else "no report"),
                      "%d\u00b0" % x["value"] if x["value"] is not None else "-",
                      "final" if x["final"] else "high so far" if x["side"] == "high" else "low so far"))
     if not STATUS["live"]:
         h.append("<p class=dim>No open temperature markets found yet.</p>")
-    h.append("<h2>Latest signals</h2>")
+    fills = [r for r in b["rows"] if r["qty"]][:15]
+    if fills:
+        h.append("<h2>Latest bid fills</h2>")
+    for r in fills:
+        h.append(row("%s on %s" % ("Yes" if r["bet"] == "YES" else "No", e(r["bucket"])),
+                     "%s. %s" % (e(r["event_title"].rstrip("?")), "settled" if r["kind"] == "settled" else "late guess"),
+                     "$%.2f" % r["cost"], "open" if r["pnl"] is None else "%s %s$%.2f"
+                     % (r["result"], "-" if r["pnl"] < 0 else "+", abs(r["pnl"]))))
+    h.append("<h2>Strategy 1 signals</h2>")
     for r in s["rows"][:40]:
         if r["qty"] is not None:
             a = "$%.2f at %.0f\u00a2" % (r["cost"], 100 * r["cost"] / r["qty"])
@@ -534,7 +649,7 @@ def run():
     threading.Thread(target=serve, args=(key,), daemon=True).start()
     print("PAPER ONLY. Dashboard: http://YOUR-SERVER-IP:%d/?key=%s" % (PORT, key), flush=True)
     c, events = db(), {}
-    t_mk = t_wx = t_set = 0
+    t_mk = t_wx = t_set = t_bid = 0
     checked = {}
     while True:
         t = time.time()
@@ -543,6 +658,9 @@ def run():
                 t_mk = t
                 events, STATUS["skipped"] = get_events()
                 STATUS["markets"] = time.time()
+            if t - t_bid >= BID_EVERY:          # fills first, so a bid pulled after a weather turn still counts its fills
+                t_bid = t
+                check_bids(c)
             if events and t - t_wx >= WEATHER_EVERY:
                 t_wx = t
                 scan(c, events, get_obs({e["station"] for e in events.values()}))
